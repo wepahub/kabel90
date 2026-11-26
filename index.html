@@ -18,7 +18,8 @@ html,body{margin:0;height:100%;background:#000;color:var(--ink);overflow:hidden;
 body.mouse{cursor:default}
 #tv{position:fixed;inset:0;display:grid;place-items:center;background:#000}
 #screen{position:relative;height:100vh;aspect-ratio:4/3;max-width:100vw;background:#000;overflow:hidden;border-radius:2.2%/3%}
-video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;filter:saturate(1.15) contrast(1.05)}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;filter:saturate(1.15) contrast(1.05);opacity:0}
+video.live{opacity:1}
 #noise,#card{position:absolute;inset:0;width:100%;height:100%}
 #card{display:none;grid-template-columns:repeat(7,1fr);grid-template-rows:5fr 1fr}
 #card i{display:block}
@@ -66,7 +67,7 @@ body.mouse #pad{display:flex}
 
 <div id="tv">
   <div id="screen" class="crt">
-    <video id="v" playsinline preload="auto"></video>
+    <div id="vids"></div>
     <div id="card"></div>
     <canvas id="noise"></canvas>
     <div id="osd" class="hide"><span id="num">01</span><small id="chname"></small></div>
@@ -108,9 +109,9 @@ const SLOT = 30 * 60; // Sekunden pro Sendeplatz
 /* =============================================================================================================== */
 
 const $ = s => document.querySelector(s);
-const v = $('#v'), noise = $('#noise'), osd = $('#osd'), info = $('#info'), guide = $('#guide'), grid = $('#grid'), card = $('#card');
+const noise = $('#noise'), osd = $('#osd'), info = $('#info'), guide = $('#guide'), grid = $('#grid'), card = $('#card');
 const bad = new Set();
-let cur = 0, sel = 0, seg = null, tuneId = 0, osdT, infoT, staticT, on = false;
+let cur = 0, sel = 0, osdT, infoT, staticT, nbT, on = false;
 
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
 const pick = (list, key) => { if (!list || !list.length) return null; const s = hash(key); for (let i = 0; i < list.length; i++) { const it = list[(s + i) % list.length]; if (!bad.has(it.id)) return it; } return null; };
@@ -160,12 +161,17 @@ async function meta(id) {
   if (metaCache[id] !== undefined) return metaCache[id];
   let out = null;
   try {
-    const d = await getJSON('https://archive.org/metadata/' + encodeURIComponent(id) + '/files');
-    const files = (d.result || d.files || []).filter(f => /\.mp4$/i.test(f.name || ''));
+    const d = await getJSON('https://archive.org/metadata/' + encodeURIComponent(id));
+    const files = (d.files || d.result || []).filter(f => /\.mp4$/i.test(f.name || ''));
     const rank = f => /h\.264/i.test(f.format) ? 0 : /mpeg4/i.test(f.format) ? 1 : 2;
     files.sort((a, b) => rank(a) - rank(b));
     const f = files.find(f => parseLen(f.length) > 20) || null;
-    if (f) out = {url: 'https://archive.org/download/' + encodeURIComponent(id) + '/' + f.name.split('/').map(encodeURIComponent).join('/'), dur: parseLen(f.length)};
+    if (f) {
+      const path = f.name.split('/').map(encodeURIComponent).join('/');
+      const alt = 'https://archive.org/download/' + encodeURIComponent(id) + '/' + path;
+      const host = d.d1 || d.server;
+      out = {url: host && d.dir ? 'https://' + host + d.dir + '/' + path : alt, alt, dur: parseLen(f.length)};
+    }
   } catch { return null; }
   metaCache[id] = out; store.set('k90-meta', metaCache);
   return out;
@@ -186,7 +192,7 @@ async function resolve(ch, now) {
     if (!m || m.dur < (isAd ? 15 : (ch.min || 60))) { bad.add(item.id); continue; }
     const len = Math.min(m.dur, SLOT - acc, isAd ? ch.ads : Infinity);
     const off = m.dur > len + 1 ? hash(item.id + key) % Math.floor(m.dur - len) : 0;
-    if (t < acc + len) return {item, url: m.url, seek: off + (t - acc), until: S + (acc + len) * 1000, ad: isAd};
+    if (t < acc + len) return {item, url: m.url, alt: m.alt, seek: off + (t - acc), until: S + (acc + len) * 1000, ad: isAd};
     acc += len; k++;
   }
   return {card: true, until: S + SLOT * 1000};
@@ -228,62 +234,127 @@ function showOSD() {
   osd.classList.remove('hide'); clearTimeout(osdT); osdT = setTimeout(() => osd.classList.add('hide'), 3500);
 }
 function showInfo() {
-  const ch = CHANNELS[cur];
-  if (!seg || seg.card) { info.innerHTML = `<b>${esc(ch.name)}</b> &middot; Sendepause`; }
-  else {
-    info.innerHTML = `<b>${esc(ch.name)}</b> &middot; ${seg.ad ? 'Werbung' : 'Jetzt'}: ${esc(seg.item.t)}<br>bis ${hhmm(seg.until)}`;
-  }
+  const ch = CHANNELS[cur], p = players.find(p => p.ch === cur), seg = p && p.seg;
+  if (!seg || seg.card) info.innerHTML = `<b>${esc(ch.name)}</b> &middot; Sendepause`;
+  else info.innerHTML = `<b>${esc(ch.name)}</b> &middot; ${seg.ad ? 'Werbung' : 'Jetzt'}: ${esc(seg.item.t)}<br>bis ${hhmm(seg.until)}`;
   info.classList.remove('hide'); clearTimeout(infoT); infoT = setTimeout(() => info.classList.add('hide'), 6000);
 }
 
-async function tune(i, quiet) {
-  const my = ++tuneId;
-  cur = (i + CHANNELS.length) % CHANNELS.length;
-  const ch = CHANNELS[cur];
-  try { localStorage.setItem('k90-ch', cur); } catch {}
-  card.style.display = 'none';
-  v.onerror = v.onloadedmetadata = v.onplaying = null;
-  v.pause(); v.removeAttribute('src'); v.load();
-  if (!quiet) { static_(true); showOSD(); clearTimeout(staticT); staticT = setTimeout(() => { if (my === tuneId) static_(false); }, 450); }
+/* Drei Abspieler: der aktuelle Sender und die beiden Nachbarn laufen stumm im Hintergrund mit,
+   damit Umschalten mit Hoch/Runter sofort ein Bild bringt. */
+const players = [0, 1, 2].map(() => {
+  const el = document.createElement('video');
+  el.playsInline = true; el.preload = 'auto'; el.muted = true;
+  $('#vids').appendChild(el);
+  return {el, ch: -1, seg: null, gen: 0, ready: false, info: false};
+});
+const wrap = i => (i + CHANNELS.length) % CHANNELS.length;
+
+function view() {
+  const p = players.find(p => p.ch === cur);
+  players.forEach(q => {
+    const live = q === p && q.ready && q.seg && !q.seg.card;
+    q.el.classList.toggle('live', live);
+    q.el.muted = !live;
+  });
+  if (p && p.ready && p.seg && p.seg.card) testCard(p.seg.label); else card.style.display = 'none';
+}
+
+async function load(p, i) {
+  const gen = ++p.gen, el = p.el, ch = CHANNELS[i];
+  p.ch = i; p.ready = false; p.seg = null;
+  el.onplaying = el.onerror = el.onloadedmetadata = null;
+  el.muted = true; el.pause(); el.removeAttribute('src'); el.load();
+  view();
   const adCh = CHANNELS.find(c => c.id === AD_CHANNEL);
   await Promise.all([ch.items ? 0 : loadChannel(ch), adCh.items ? 0 : loadChannel(adCh)]);
-  if (my !== tuneId) return;
-  if (!ch.items.length) { v.removeAttribute('src'); v.load(); static_(false); testCard('Kein Signal'); seg = {card: true, until: Date.now() + 60000}; return; }
-  const tRes = Date.now();
-  seg = await resolve(ch, tRes);
-  if (my !== tuneId) return;
-  if (seg.card) { bad.clear(); v.removeAttribute('src'); v.load(); static_(false); testCard('Sendepause bis ' + hhmm(seg.until)); return; }
-  const s = seg;
-  v.src = s.url;
-  v.onloadedmetadata = () => { if (my !== tuneId) return; try { v.currentTime = s.seek + (Date.now() - tRes) / 1000; } catch {} v.play().catch(() => {}); };
-  v.onplaying = () => { if (my !== tuneId) return; if (!quiet) showInfo(); };
-  v.onerror = () => { if (my !== tuneId || !s.item) return; bad.add(s.item.id); tune(cur, true); };
+  if (gen !== p.gen) return;
+  if (!ch.items.length) { p.seg = {card: true, until: Date.now() + 60000, label: 'Kein Signal'}; p.ready = true; view(); return; }
+  const t = Date.now(), seg = await resolve(ch, t);
+  if (gen !== p.gen) return;
+  p.seg = seg;
+  if (seg.card) { bad.clear(); seg.label = 'Sendepause bis ' + hhmm(seg.until); p.ready = true; view(); return; }
+  let triedAlt = false;
+  el.onloadedmetadata = () => { if (gen !== p.gen) return; try { el.currentTime = seg.seek + (Date.now() - t) / 1000; } catch {} el.play().catch(() => { el.muted = true; el.play().catch(() => {}); }); };
+  el.onplaying = () => {
+    if (gen !== p.gen) return;
+    p.ready = true; view();
+    if (p.ch === cur && p.info) { p.info = false; showInfo(); }
+    if (p.ch === cur) neighbours();
+  };
+  el.onerror = () => {
+    if (gen !== p.gen) return;
+    if (!triedAlt && seg.alt && seg.alt !== seg.url) { triedAlt = true; el.src = seg.alt; return; }
+    bad.add(seg.item.id); load(p, i);
+  };
+  el.src = seg.url;
+}
+
+function neighbours() {
+  clearTimeout(nbT);
+  nbT = setTimeout(() => {
+    for (const n of [wrap(cur + 1), wrap(cur - 1)]) {
+      if (players.some(p => p.ch === n)) continue;
+      const free = players.find(p => p.ch !== cur && p.ch !== wrap(cur + 1) && p.ch !== wrap(cur - 1));
+      if (free) load(free, n);
+    }
+  }, 1500);
+}
+
+function tune(i) {
+  cur = wrap(i);
+  try { localStorage.setItem('k90-ch', cur); } catch {}
+  showOSD();
+  static_(true); clearTimeout(staticT); staticT = setTimeout(() => static_(false), 300);
+  let p = players.find(p => p.ch === cur);
+  if (p) { if (p.ready) setTimeout(showInfo, 300); else p.info = true; view(); neighbours(); return; }
+  p = players.find(q => q.ch !== wrap(cur + 1) && q.ch !== wrap(cur - 1) && q.ch !== cur) || players.find(q => q.ch !== cur);
+  p.info = true;
+  load(p, cur);
 }
 
 /* Wechsel zur nächsten Sendung, wenn der Platz vorbei ist */
 setInterval(() => {
-  if (!on || !seg) return;
-  if (Date.now() >= seg.until) tune(cur, true);
-  else if (!seg.card && v.ended) tune(cur, true);
+  if (!on) return;
+  players.forEach(p => { if (p.ch >= 0 && p.seg && (Date.now() >= p.seg.until || (!p.seg.card && p.el.ended))) load(p, p.ch); });
   $('#clock').textContent = hhmm(Date.now());
 }, 1000);
 
-/* Programmführer */
+/* Programmführer: zeigt, was wirklich läuft bzw. laufen wird */
+const epg = {};
+async function epgTitle(ch, s) {
+  const k = ch.id + ':' + s;
+  if (epg[k]) return epg[k];
+  if (!ch.items) await loadChannel(ch);
+  const r = await resolve(ch, s * SLOT * 1000 + 1000);
+  return (epg[k] = r.card ? 'Sendepause' : r.item.t);
+}
 async function renderGuide() {
   const now = Date.now(), slot0 = Math.floor(now / 1000 / SLOT);
-  let h = '<div class="th">Sender</div>';
-  for (let s = 0; s < 4; s++) h += `<div class="th">${hhmm((slot0 + s) * SLOT * 1000)}</div>`;
+  const nowTitle = ch => { const p = players.find(p => p.ch === CHANNELS.indexOf(ch)); return p && p.seg ? (p.seg.card ? 'Sendepause' : (p.seg.ad ? 'Werbung' : p.seg.item.t)) : null; };
+  let h = '<div class="th">Sender</div><div class="th">Jetzt</div>';
+  for (let s = 1; s < 4; s++) h += `<div class="th">${hhmm((slot0 + s) * SLOT * 1000)}</div>`;
   CHANNELS.forEach((ch, i) => {
     h += `<div class="ch ${i === sel ? 'sel' : ''}">${pad(i + 1)} ${esc(ch.name)}</div>`;
     for (let s = 0; s < 4; s++) {
-      const it = ch.items && ch.items.length ? pick(ch.items, ch.id + ':' + (slot0 + s) + ':0') : null;
-      h += `<div class="${s === 0 ? 'now' : ''} ${i === sel ? 'sel' : ''}">${it ? esc(it.t) : '&ndash;'}</div>`;
+      const known = s === 0 ? nowTitle(ch) : epg[ch.id + ':' + (slot0 + s)];
+      h += `<div id="e${i}_${s}" class="${s === 0 ? 'now' : ''} ${i === sel ? 'sel' : ''}">${known ? esc(known) : '&hellip;'}</div>`;
     }
   });
   grid.innerHTML = h;
+  for (const [i, ch] of CHANNELS.entries()) {
+    for (let s = 0; s < 4; s++) {
+      if (s === 0 && nowTitle(ch)) continue;
+      const cell = () => document.getElementById(`e${i}_${s}`);
+      const title = s === 0 ? await epgTitle(ch, slot0).then(() => resolve(ch, Date.now())).then(r => r.card ? 'Sendepause' : (r.ad ? 'Werbung' : r.item.t)) : await epgTitle(ch, slot0 + s);
+      if (!guide.classList.contains('on')) return;
+      if (cell()) cell().textContent = title;
+    }
+  }
 }
 function openGuide() { sel = cur; guide.classList.add('on'); renderGuide(); }
 function closeGuide() { guide.classList.remove('on'); }
+function guideSel() { grid.querySelectorAll('.sel').forEach(e => e.classList.remove('sel')); grid.querySelectorAll(`[id^="e${sel}_"]`).forEach(e => e.classList.add('sel')); const rows = grid.querySelectorAll('.ch'); rows.forEach((r, i) => r.classList.toggle('sel', i === sel)); }
 
 /* Fernbedienung und Tastatur */
 let digits = '', digitT;
@@ -291,8 +362,8 @@ function key(k) {
   if (!on) { if (k === 'Enter' || k === ' ') power(); return; }
   const g = guide.classList.contains('on');
   if (g) {
-    if (k === 'ArrowUp') { sel = (sel - 1 + CHANNELS.length) % CHANNELS.length; renderGuide(); }
-    else if (k === 'ArrowDown') { sel = (sel + 1) % CHANNELS.length; renderGuide(); }
+    if (k === 'ArrowUp') { sel = wrap(sel - 1); guideSel(); }
+    else if (k === 'ArrowDown') { sel = wrap(sel + 1); guideSel(); }
     else if (k === 'Enter' || k === ' ') { closeGuide(); if (sel !== cur) tune(sel); }
     else if (['Escape', 'Backspace', 'GoBack', 'BrowserBack', 'ArrowLeft'].includes(k)) closeGuide();
     return;
@@ -324,6 +395,7 @@ async function power() {
   let saved = 0; try { saved = parseInt(localStorage.getItem('k90-ch') || '0', 10) || 0; } catch {}
   tune(saved);
   CHANNELS.forEach(ch => { if (!ch.items) loadChannel(ch); });
+  setTimeout(async () => { const s0 = Math.floor(Date.now() / 1000 / SLOT); for (let s = 1; s < 4; s++) for (const ch of CHANNELS) { try { await epgTitle(ch, s0 + s); } catch {} } }, 8000);
 }
 $('#power').addEventListener('click', power);
 }
