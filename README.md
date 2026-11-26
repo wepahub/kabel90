@@ -11,7 +11,7 @@ Echtes 90er-Fernsehen, live, mit Sendungen aus dem Internet Archive.
 | Hoch / Runter | Sender wechseln |
 | OK / Enter | Programmführer |
 | Rechts | Info zur laufenden Sendung |
-| 1–7 | Sender direkt |
+| Zahlen (z. B. 1, 12) | Sender direkt |
 
 ## Sender anpassen
 
