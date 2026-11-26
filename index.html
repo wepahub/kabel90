@@ -58,9 +58,9 @@ body.mouse #pad{display:flex}
 <div id="start">
   <div>
     <h1>Kabel 90</h1>
-    <p>Echtes 90er-Fernsehen. Live. Aus dem Internet Archive.</p>
+    <p>Echtes 90er-Fernsehen. Live.</p>
     <button id="power" autofocus>Einschalten</button>
-    <p style="font-size:clamp(14px,2.4vh,26px)">Hoch/Runter: Sender &middot; OK: Programm &middot; Zahlen: Sender direkt &middot; Rechts: Info</p>
+    <p style="font-size:clamp(14px,2.4vh,26px)">Hoch/Runter: Sender &middot; OK: Programm &middot; 1–7: Sender direkt &middot; Rechts: Info</p>
   </div>
 </div>
 
@@ -89,15 +89,19 @@ body.mouse #pad{display:flex}
 
 <script>
 {
-/* ===== Sender: hier anpassen. q = Suchabfrage im Internet Archive, ads = Sekunden Werbepause nach jeder Sendung ===== */
-const BASE = 'mediatype:movies AND NOT subject:(nsfw OR porn OR adult OR erotic)';
+/* ===== Sender: hier anpassen. shows = Serientitel, q = freie Suchabfrage, ads = Sekunden Werbepause, min = Mindestlänge in Sekunden ===== */
+const FOREIGN = 'spa OR spanish OR español OR por OR portuguese OR ger OR german OR deutsch OR fre OR french OR ita OR italian OR rus OR russian OR jpn OR japanese OR dut OR dutch OR pol OR polish OR tur OR turkish OR ara OR arabic OR chi OR chinese OR kor OR korean OR hin OR hindi';
+const BASE = `mediatype:movies AND NOT subject:(nsfw OR porn OR adult OR erotic) AND NOT language:(${FOREIGN}) AND NOT title:(español OR espanol OR latino OR castellano OR doblaje OR "en español" OR dublado OR dublagem OR deutsch OR german OR français OR francais OR italiano OR russian OR türkçe OR "dub" OR "dubbed")`;
+const NOJUNK = 'AND NOT title:(trailer OR intro OR "opening" OR "theme song" OR promo OR review OR reaction OR "behind the scenes" OR interview OR blooper OR clip OR teaser)';
+const T = list => 'title:(' + list.map(x => '"' + x + '"').join(' OR ') + ')';
 const CHANNELS = [
-  {id:'cartoons', name:'Cartoon-Kiste', ads:180, q:'("saturday morning cartoons" OR "90s cartoons" OR "1990s cartoons")'},
-  {id:'sitcom',   name:'Sitcom-Couch',  ads:180, q:'("90s sitcom" OR "1990s sitcom" OR "90s tv show" OR "1990s television")'},
-  {id:'music',    name:'Musik-Box',     ads:0,   q:'("90s music video" OR "1990s music video" OR "90s music videos")'},
-  {id:'ads',      name:'Werbeblock',    ads:0,   q:'("90s commercials" OR "1990s commercials" OR "90s tv commercials")'},
-  {id:'games',    name:'Spielshow',     ads:180, q:'("90s game show" OR "1990s game show")'},
-  {id:'vhs',      name:'VHS-Archiv',    ads:120, q:'collection:vhsvault'}
+  {id:'cartoons', name:'Cartoon-Kiste', ads:150, min:300,  q: T(['Teenage Mutant Ninja Turtles','X-Men','Animaniacs','Tiny Toon Adventures','DuckTales','Darkwing Duck','Rugrats','Doug','Captain Planet','Sonic the Hedgehog','Batman The Animated Series','Spider-Man','Garfield and Friends','Inspector Gadget','Rescue Rangers','Gargoyles','TaleSpin','Saturday Morning Cartoons']) + ' ' + NOJUNK},
+  {id:'sitcom',   name:'Sitcom-Couch',  ads:180, min:900,  q: T(['Saved by the Bell','Fresh Prince of Bel-Air','Family Matters','Full House','Step by Step','Boy Meets World','Home Improvement','Seinfeld','Frasier','Roseanne','Married with Children','Sister, Sister','The Nanny','3rd Rock from the Sun','Mad About You','Everybody Loves Raymond','Sabrina the Teenage Witch','Martin','Wings','Cheers']) + ' ' + NOJUNK},
+  {id:'crime',    name:'Krimi-Kanal',   ads:180, min:1500, q: T(['Murder, She Wrote','Columbo','Matlock','Diagnosis Murder','Law & Order','NYPD Blue','Magnum P.I.','Miami Vice','Hill Street Blues','In the Heat of the Night','Unsolved Mysteries','Hunter','Quincy','The Rockford Files','Cagney & Lacey','Murder One','Silk Stalkings']) + ' ' + NOJUNK},
+  {id:'action',   name:'Action-Kanal',  ads:180, min:1500, q: T(['Baywatch','Knight Rider','The A-Team','MacGyver','Airwolf','Walker, Texas Ranger','Xena','Hercules The Legendary Journeys','The Fall Guy','Street Hawk','Renegade','Kung Fu The Legend Continues','Viper','Baywatch Nights','The Highlander','Lois & Clark']) + ' ' + NOJUNK},
+  {id:'games',    name:'Spielshow',     ads:180, min:900,  q: T(['Wheel of Fortune','Jeopardy','The Price Is Right','Family Feud','Supermarket Sweep','Legends of the Hidden Temple','Double Dare','Nickelodeon Guts','American Gladiators','Shop til You Drop','Press Your Luck','Name That Tune']) + ' ' + NOJUNK},
+  {id:'music',    name:'Musik-Box',     ads:0,   min:120,  q: '("90s music video" OR "1990s music video" OR "90s music videos" OR "MTV 1990s" OR "MTV 90s")'},
+  {id:'ads',      name:'Werbeblock',    ads:0,   min:30,   q: '("90s commercials" OR "1990s commercials" OR "90s tv commercials" OR "american commercials 199*")'}
 ];
 const AD_CHANNEL = 'ads';
 const SLOT = 30 * 60; // Sekunden pro Sendeplatz
@@ -106,7 +110,7 @@ const SLOT = 30 * 60; // Sekunden pro Sendeplatz
 const $ = s => document.querySelector(s);
 const v = $('#v'), noise = $('#noise'), osd = $('#osd'), info = $('#info'), guide = $('#guide'), grid = $('#grid'), card = $('#card');
 const bad = new Set();
-let cur = 0, sel = 0, seg = null, tuneId = 0, osdT, infoT, on = false;
+let cur = 0, sel = 0, seg = null, tuneId = 0, osdT, infoT, staticT, on = false;
 
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
 const pick = (list, key) => { if (!list || !list.length) return null; const s = hash(key); for (let i = 0; i < list.length; i++) { const it = list[(s + i) % list.length]; if (!bad.has(it.id)) return it; } return null; };
@@ -133,7 +137,7 @@ async function getJSON(url) {
 }
 
 async function loadChannel(ch) {
-  const key = 'k90-list-' + ch.id + '-' + today();
+  const key = 'k90-list-' + ch.id + '-' + hash(ch.q) + '-' + today();
   const cached = store.get(key);
   if (cached && cached.length) { ch.items = cached; return; }
   const q = encodeURIComponent(BASE + ' AND ' + ch.q);
@@ -179,7 +183,7 @@ async function resolve(ch, now) {
     const item = isAd ? pick(ads, 'ad' + key) : pick(ch.items, key);
     if (!item) break;
     const m = await meta(item.id);
-    if (!m) { bad.add(item.id); continue; }
+    if (!m || m.dur < (isAd ? 15 : (ch.min || 60))) { bad.add(item.id); continue; }
     const len = Math.min(m.dur, SLOT - acc, isAd ? ch.ads : Infinity);
     const off = m.dur > len + 1 ? hash(item.id + key) % Math.floor(m.dur - len) : 0;
     if (t < acc + len) return {item, url: m.url, seek: off + (t - acc), until: S + (acc + len) * 1000, ad: isAd};
@@ -227,8 +231,7 @@ function showInfo() {
   const ch = CHANNELS[cur];
   if (!seg || seg.card) { info.innerHTML = `<b>${esc(ch.name)}</b> &middot; Sendepause`; }
   else {
-    const src = 'https://archive.org/details/' + encodeURIComponent(seg.item.id);
-    info.innerHTML = `<b>${esc(ch.name)}</b> &middot; ${seg.ad ? 'Werbung' : 'Jetzt'}: ${esc(seg.item.t)}<br>bis ${hhmm(seg.until)} &middot; Quelle: <span style="color:var(--cyan)">${esc(src.replace('https://', ''))}</span>`;
+    info.innerHTML = `<b>${esc(ch.name)}</b> &middot; ${seg.ad ? 'Werbung' : 'Jetzt'}: ${esc(seg.item.t)}<br>bis ${hhmm(seg.until)}`;
   }
   info.classList.remove('hide'); clearTimeout(infoT); infoT = setTimeout(() => info.classList.add('hide'), 6000);
 }
@@ -240,8 +243,8 @@ async function tune(i, quiet) {
   try { localStorage.setItem('k90-ch', cur); } catch {}
   card.style.display = 'none';
   v.onerror = v.onloadedmetadata = v.onplaying = null;
-  if (!quiet) { static_(true); showOSD(); }
-  const t0 = Date.now();
+  v.pause(); v.removeAttribute('src'); v.load();
+  if (!quiet) { static_(true); showOSD(); clearTimeout(staticT); staticT = setTimeout(() => { if (my === tuneId) static_(false); }, 450); }
   const adCh = CHANNELS.find(c => c.id === AD_CHANNEL);
   await Promise.all([ch.items ? 0 : loadChannel(ch), adCh.items ? 0 : loadChannel(adCh)]);
   if (my !== tuneId) return;
@@ -253,7 +256,7 @@ async function tune(i, quiet) {
   const s = seg;
   v.src = s.url;
   v.onloadedmetadata = () => { if (my !== tuneId) return; try { v.currentTime = s.seek + (Date.now() - tRes) / 1000; } catch {} v.play().catch(() => {}); };
-  v.onplaying = () => { if (my !== tuneId) return; setTimeout(() => { if (my === tuneId) static_(false); }, Math.max(0, 350 - (Date.now() - t0))); if (!quiet) showInfo(); };
+  v.onplaying = () => { if (my !== tuneId) return; if (!quiet) showInfo(); };
   v.onerror = () => { if (my !== tuneId || !s.item) return; bad.add(s.item.id); tune(cur, true); };
 }
 
